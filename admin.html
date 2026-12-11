@@ -862,7 +862,7 @@ window.SUJAG_ADMIN = {
   A.readFileText = readFileText;
 
   /* ---------- routing ---------- */
-  var NAV = [["#dashboard", "Dashboard"], ["sep", "Mock tests"], ["#tests", "All tests"], ["#results", "Test results"], ["#generate", "Import questions"], ["#facebook-sheets", "Facebook question sheets"], ["#testcats", "Test categories"], ["sep", "Study material"], ["#notes", "Notes"], ["#notecats", "Note categories"], ["#books", "Books"], ["sep", "Website"], ["#updates", "Latest updates"], ["#keywords", "Search keywords"], ["#pages", "Page text and FAQ"], ["#settings", "Settings and GitHub"], ["sep", "People"], ["#members", "Members"]];
+  var NAV = [["#dashboard", "Dashboard"], ["sep", "Mock tests"], ["#tests", "All tests"], ["#results", "Test results"], ["#generate", "Import questions"], ["#facebook-sheets", "Facebook question sheets"], ["#book-photos", "Book photo sheets"], ["#testcats", "Test categories"], ["sep", "Study material"], ["#notes", "Notes"], ["#notecats", "Note categories"], ["#books", "Books"], ["sep", "Website"], ["#updates", "Latest updates"], ["#keywords", "Search keywords"], ["#pages", "Page text and FAQ"], ["#settings", "Settings and GitHub"], ["sep", "People"], ["#members", "Members"]];
   function buildNav() {
     var n = document.getElementById("nav"); n.innerHTML = "";
     NAV.forEach(function (x) { n.appendChild(x[0] === "sep" ? h("div", { c: "sep" }, x[1]) : h("a", { href: x[0] }, x[1])); });
@@ -2400,22 +2400,73 @@ License-Reference: /usr/share/common-licenses/GPL-3
   "use strict";
   const sheets = window.SujagSheets = {};
   const arabic = /\p{Script=Arabic}/u;
-  const number = "[0-9٠-٩۰-۹]+";
-  const numbered = new RegExp("^(?:(?:q(?:uestion)?|سوال(?:\\s+نمبر)?)\\s*[.#:]?\\s*)?"+number+"\\s*[.)\\]:،۔–—-]\\s*", "iu");
-  const questionLabel = /^(?:q(?:uestion)?|سوال)\s*[:：]\s*/iu;
+  const digit = "[0-9٠-٩۰-۹०-९０-９]", digits = digit+"+";
+  const label = "(?:q(?:uestion)?|mcq|سوال)\\s*\\.?\\s*(?:(?:number|no\\.?|نمبر)\\s*)?";
+  const closing = "[)）\\]】]", punctuation = "[.．:：،۔]";
+  const enclosed = new RegExp("^[([（【]\\s*("+digits+")\\s*"+closing+"(?:\\s*"+punctuation+")?\\s*", "u");
+  const labelled = new RegExp("^(?:"+label+"[#.:：–—-]?\\s*|#\\s*)[([（【]?\\s*("+digits+")(?:"+closing+"(?:\\s*"+punctuation+")?\\s*|\\s*[.．:：،۔–—-]\\s*|\\s+)", "iu");
+  const marked = new RegExp("^("+digits+")\\s*(?:"+closing+"\\s*|"+punctuation+"(?!"+digit+")\\s*|[-–—]\\s+(?=[\\p{L}\"'“‘(]))", "u");
+  const bare = new RegExp("^("+digits+")(?:\\s+|[-–—])(?=\\p{L})", "u");
+  const standalone = new RegExp("^[([（【]?\\s*("+digits+")\\s*(?:"+closing+")?[.．:：،۔]?$", "u");
+  const questionLabel = /^(?:q(?:uestion)?|mcq|سوال)\s*[:：]\s*/iu;
+  const questionStart=/^(?:who|when|why|where|what|how|which|whose|name|list|define|identify|state|find|calculate|ڪهڙ\S*|ڇا|ڪير|ڪڏهن|ڪٿي|کیا|کون|کب|کہاں)(?:\s|[?؟]|$)/iu;
   const answerLabel = /^(?:(?:correct|right)\s+answer|a|ans(?:wer)?\.?|(?:صحيح\s+)?(?:جواب|جواڀ))\s*[:：=]\s*/iu;
   const questionHeaders = /^(?:questions?|q|stem|سوال|سوالن)$/iu;
   const answerHeaders = /^(?:answers?|ans|correct answer|جواب|صحيح جواب)$/iu;
-  const numbersOnly = new RegExp("^"+number+"[.)]?$");
   const trim = value => String(value ?? "").replace(/^\uFEFF/, "").trim();
   const clean = value => trim(value).replace(/\*\*(.*?)\*\*/g,"$1").trim();
-  const questionText = value => clean(value).replace(numbered,"").replace(questionLabel,"").trim();
   const answerText = value => clean(value).replace(answerLabel,"").trim();
+  const formatNumber = n => String(n).padStart(2,"0");
+  function serialValue(value) {
+    const match=standalone.exec(trim(value).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,""));
+    if(!match)return null;
+    const s=match[1].normalize("NFKC").replace(/[٠-٩۰-۹]/gu,d=>String(d.charCodeAt(0)&15))
+      .replace(/[०-९]/gu,d=>String(d.charCodeAt(0)-0x966));
+    const n=Number(s);
+    return Number.isSafeInteger(n)&&n>0?n:null;
+  }
+  function numberHeading(value) {
+    return /^(?:#|no|number|sno|s#|sr#?|srno|serial|serialno|serialnumber|qno|q#|questionno|questionnumber|نمبر|شمار|سوالنمبر)$/
+      .test(clean(value).toLowerCase().replace(/[\s._/-]/gu,""));
+  }
+  // With no list punctuation, dates, quantities and numerical expressions can be question content.
+  function bareSerial(q) {
+    const m=bare.exec(q);
+    if(!m)return null;
+    const n=serialValue(m[1]), rest=q.slice(m[0].length);
+    if(!n || (n>=1000&&n<=2999) ||
+      /^(?:kg|kilograms?|grams?|km|kilomet(?:er|re)s?|m|met(?:er|re)s?|cm|mm|ml|lit(?:er|re)s?|minutes?|hours?|days?|years?|percent|degrees?|bits?|bytes?|d|ڪلو|کلو|سال)(?=\s|[-.,?؟]|$)/iu.test(rest))return null;
+    return {n,rest,padded:/^[0٠۰०０]/u.test(m[1])};
+  }
+  function splitQuestion(value,numberHint) {
+    let q=clean(value).replace(/__([^_]+)__/gu,"$1").replace(/^(?:>\s*|[-*•●▪]\s+|#{1,6}\s+)+/u,"")
+      .replace(/^[\s\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069]+/u,"")
+      .replace(/^(?:question|number|mcq|no|q|سوال|نمبر|[^\p{L}])+/iu,
+        prefix=>prefix.replace(/([0-9])\ufe0f?\u20e3/gu,"$1.").replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,""))
+      .replace(questionLabel,"").trim();
+    const hint=serialValue(numberHint);
+    let n=null;
+    for(let pass=0;pass<2;pass++){
+      const m=labelled.exec(q)||enclosed.exec(q)||marked.exec(q);
+      if(!m)break;
+      const found=serialValue(m[1]), rest=q.slice(m[0].length).replace(questionLabel,"").trim();
+      if(!rest||(n!==null&&n!==found)||(/^[([（【]/u.test(q)&&/^[+−×÷=/%^²³*]/u.test(rest)))break;
+      q=rest;n=found;
+    }
+    const candidate=bareSerial(q);
+    if(candidate && (n===null||candidate.n===n) && (candidate.padded||candidate.n===hint||questionStart.test(candidate.rest))){
+      q=candidate.rest;n=candidate.n;
+    }
+    return n===null?{q}:{q,n};
+  }
   function testRows(test) {
-    return (test.questions || []).map(item => ({
-      q: trim(item.q),
-      a: Array.isArray(item.o) && Number.isInteger(item.a) ? trim(item.o[item.a]) : ""
-    })).filter(r => r.q);
+    return (test.questions || []).map(item => {
+      const row=splitQuestion(item.q,item.num);
+      const n=row.n??serialValue(item.num);
+      if(n!==null)row.n=n;
+      row.a=Array.isArray(item.o) && Number.isInteger(item.a) ? trim(item.o[item.a]) : "";
+      return row;
+    }).filter(r=>r.q);
   }
   // Equations, accents and sign characters are significant when matching questions.
   function key(q) {
@@ -2451,21 +2502,23 @@ License-Reference: /usr/share/common-licenses/GPL-3
   function fromTable(rows) {
     if (!rows.length) return [];
     const head=rows[0].map(clean), qi=head.findIndex(x=>questionHeaders.test(x)), ai=head.findIndex(x=>answerHeaders.test(x));
-    const hasHeader=qi>=0 && ai>=0;
+    const ni=head.findIndex(numberHeading), hasHeader=qi>=0 && ai>=0;
     return rows.slice(hasHeader?1:0).map((cells,i)=>{
       if (cells.every(c=>/^[:\s-]*$/.test(c))) return null;
       if (cells.some(c=>questionHeaders.test(c)) && cells.some(c=>answerHeaders.test(c))) return null;
-      const col=hasHeader?qi:(cells.length>2 && numbersOnly.test(cells[0])?1:0);
-      const q=questionText(cells[col]), a=answerText(cells[hasHeader?ai:col+1]);
-      if (!q && !a) return null;
-      if (!q) throw Error("Table row "+(i+1+(hasHeader?1:0))+" has an answer but no question.");
+      const col=hasHeader?qi:(cells.length>2 && serialValue(cells[0])!==null?1:0);
+      const sourceNo=serialValue(cells[hasHeader?ni:col===1?0:-1]);
+      const row=splitQuestion(cells[col],sourceNo);
+      row.a=answerText(cells[hasHeader?ai:col+1]);
+      if(sourceNo!==null)row.n=sourceNo;
+      if (!row.q && !row.a) return null;
+      if (!row.q) throw Error("Table row "+(i+1+(hasHeader?1:0))+" has an answer but no question.");
       if (!hasHeader && cells.slice(col+2).some(Boolean)) throw Error("Table row "+(i+1)+" has extra columns. Use Question and Answer headings, and quote cells that contain the separator.");
-      return {q,a};
+      return row;
     }).filter(Boolean);
   }
   function plain(input) {
-    const rows=[]; let open=null;
-    function add(q,a="") { open={q:questionText(q),a:answerText(a)}; if(open.q)rows.push(open); }
+    const rows=[]; let open=null, pendingNumber=null;
     for (const raw of input.split("\n")) {
       const line=clean(raw).replace(/^\s*[-*•]\s+/u,"");
       if (!line || /^[-=*_]{3,}$/.test(line)) continue;
@@ -2474,24 +2527,27 @@ License-Reference: /usr/share/common-licenses/GPL-3
         open.a=answerText(line);open=null;continue;
       }
       if (/^(?:explanation|وضاحت)\s*[:：]/iu.test(line)) continue;
-      const text=questionText(line);
+      const standaloneNo=serialValue(line);
+      if(!open&&standaloneNo!==null){pendingNumber=standaloneNo;continue;}
+      const row=splitQuestion(line,pendingNumber);
+      if(pendingNumber!==null){row.n=pendingNumber;pendingNumber=null;}
+      const text=row.q;
       if (!text) continue;
       const labelled=/^(.+?)\s+(?:(?:correct\s+)?answer|ans\.?|a|(?:صحيح\s+)?جواب)\s*[:：=]\s*(.*)$/iu.exec(text);
       const paired=labelled || /^(.+[?؟])\s*(?:[—–|:\-]\s*)?(.+)$/u.exec(text) ||
-        /^(.+?)\s+(?:—|–|\||->|=>|-)\s+(.+)$/u.exec(text);
-      if (paired) { add(paired[1],paired[2]);open=null;continue; }
-      const starts=numbered.test(line)||questionLabel.test(line)||/[?؟]/.test(line)||
-        /^(?:who|when|why|where|what|how|which|whose|name|list|define|identify|state|find|calculate|ڪهڙ\S*|ڇا|ڪير|ڪڏهن|ڪٿي)\s/i.test(text);
+        (!/[?؟]$/u.test(text)&&/^(.+?)\s+(?:—|–|\||->|=>|-)\s+(.+)$/u.exec(text));
+      if (paired) { row.q=paired[1].trim();row.a=answerText(paired[2]);rows.push(row);open=null;continue; }
+      const starts=row.n!==undefined||questionLabel.test(line)||/[?؟]/.test(line)||questionStart.test(text);
       if (open && !starts) { open.a=answerText(line);open=null; }
-      else add(text);
+      else {row.a="";rows.push(row);open=row;}
     }
     return rows;
   }
-  function parseInput(value,format="") {
+  function readRows(value,format) {
     const input=trim(value).replace(/\r\n?/g,"\n");
     if (!input) return [];
     const first=input.split("\n",1)[0];
-    let sep;
+    let sep, mcqTable;
     if(format==="csv"||format==="xlsx")sep=",";
     else if(format==="tsv"||first.includes("\t"))sep="\t";
     else if(first.includes("|"))sep="|";
@@ -2502,15 +2558,36 @@ License-Reference: /usr/share/common-licenses/GPL-3
         return row;
       });
       const headings=table[0]||[];
-      if(!headings.some(c=>/^(?:option\s*)?[A-D]$/i.test(c)) || !headings.some(c=>questionHeaders.test(c)))return fromTable(table);
+      const qi=headings.findIndex(c=>questionHeaders.test(c));
+      if(qi<0||!headings.some(c=>/^(?:(?:option|choice)\s*)?[A-D]$/i.test(c)))return fromTable(table);
+      const ni=headings.findIndex(numberHeading), ai=headings.findIndex(c=>answerHeaders.test(c));
+      headings[qi]="Question";
+      if(ai>=0)headings[ai]="Answer";
+      for(const cells of table.slice(1)){
+        const n=serialValue(cells[ni]);
+        if(n!==null&&cells[qi])cells[qi]="Q"+n+". "+splitQuestion(cells[qi],n).q;
+      }
+      mcqTable=table.map(cells=>cells.map(quoteCell).join(",")).join("\n");
     }
     const optionLine=/(?:^|\n)\s*(?:[-*]\s*)?\(?[a-f]\s*[).:\]]\s*\S/iu;
     const optionInline=/\bA[.)]\s*\S.+\sB[.)]\s*\S/i;
     const letters={"الف":"A","ب":"B","ج":"C","د":"D"};
-    const normalized=input.replace(/^(\s*)(الف|ب|ج|د)\s*[).:۔]\s*/gmu,(_,s,l)=>s+letters[l]+") ")
+    let normalized=input.replace(/^(\s*)(الف|ب|ج|د)\s*[).:۔]\s*/gmu,(_,s,l)=>s+letters[l]+") ")
       .replace(/^(?:صحيح\s+)?جواب\s*[:：]\s*(.*)$/gmu,(_,s)=>"Answer: "+(letters[s.trim()]||s));
     if(sep || optionLine.test(normalized) || optionInline.test(normalized) || format==="json") {
-      const parsed=window.SUJAG.parser.parse(normalized,format==="xlsx"?"csv":format);
+      if(!sep&&format!=="json"){
+        const lines=normalized.split(/\n\s*\n|\n/u);
+        const firstChoice=/^\s*(?:A[).:\]]|\(A\))\s*\S/iu;
+        let nextNumber=1;
+        normalized=lines.map((line,i)=>{
+          if(firstChoice.test(line)||(!firstChoice.test(lines[i+1]||"")&&!optionInline.test(line)))return line;
+          const row=splitQuestion(line);
+          const n=row.n??nextNumber;
+          nextNumber=n+1;
+          return "Q"+n+". "+row.q;
+        }).join("\n");
+      }
+      const parsed=window.SUJAG.parser.parse(mcqTable??normalized,mcqTable?"csv":format);
       if(parsed.stats?.skipped)throw Error("Some MCQs could not be read. Check that each question has its options, or paste a Question and Answer table.");
       const papers=parsed.papers?.length?parsed.papers:[parsed];
       const rows=papers.flatMap(testRows);
@@ -2519,8 +2596,26 @@ License-Reference: /usr/share/common-licenses/GPL-3
     }
     return plain(input);
   }
+  function parseInput(value,format="") {
+    const rows=readRows(value,format);
+    // A sequence such as "1 CPU ...", "2 RAM ..." is also a numbered list.
+    const candidates=rows.map(r=>r.n===undefined?bareSerial(r.q):null);
+    const ids=rows.map((r,i)=>r.n??candidates[i]?.n);
+    rows.forEach((r,i)=>{
+      const candidate=candidates[i];
+      if(candidate&&(ids[i-1]===candidate.n-1||ids[i+1]===candidate.n+1)){
+        r.q=candidate.rest;r.n=candidate.n;
+      }
+    });
+    return rows;
+  }
   function quoteCell(value) { return '"'+String(value).replace(/"/g,'""')+'"'; }
-  function toTSV(rows) { return [["Question","Answer"],...rows.map(r=>[r.q,r.a])].map(r=>r.map(quoteCell).join("\t")).join("\n"); }
+  function toTSV(rows) {
+    const numbered=rows.some(r=>r.n!=null);
+    const table=[numbered?["No.","Question","Answer"]:["Question","Answer"]];
+    for(const r of rows)table.push(numbered?[r.n??"",r.q,r.a]:[r.q,r.a]);
+    return table.map(r=>r.map(quoteCell).join("\t")).join("\n");
+  }
   const sindhiWord=/^(?:۽|۾|تي|جي|جو|جا|کي|آهي|آهن|سان|مان|ٿو|ٿي|ٿا|ڇا|ڪير|ڪٿي|ڪڏهن)$/u;
   const urduWord=/^(?:ہے|ہیں|میں|کا|کی|کے|کو|اور|سے|پر|کیا|کون|کب|کہاں|تھا|تھی|تھے|ہوتا|ایک)$/u;
   // The Arabic and Latin words in a cell share a bidi paragraph, but use separate fonts.
@@ -2552,7 +2647,7 @@ License-Reference: /usr/share/common-licenses/GPL-3
     }
     return sd+ur && sd+ur>=en?(ur>sd?"ur":"sd"):"en";
   }
-  Object.assign(sheets,{testRows,answerBank,key,parseInput,fromTable,toTSV,textProfile,detectLanguage});
+  Object.assign(sheets,{testRows,answerBank,key,parseInput,fromTable,toTSV,serialValue,numberHeading,formatNumber,textProfile,detectLanguage});
 })();
 
 </script>
@@ -2563,12 +2658,11 @@ License-Reference: /usr/share/common-licenses/GPL-3
   const S=window.SujagSheets, A=window.SUJAG_ADMINAPP;
   const headKind=text=>{
     const t=text.trim().toLowerCase().replace(/[.:]/g,"");
-    if(/^(?:no|number|#|نمبر)$/.test(t))return "n";
+    if(S.numberHeading(t))return "n";
     if(/^(?:questions?|سوال)$/.test(t))return "q";
     if(/^(?:answers?|جواب)$/.test(t))return "a";
     return "";
   };
-  const isNumber=t=>/^[0-9٠-٩۰-۹]+[.)]?$/.test(t.trim());
   async function wordTable(file) {
     let bytes=new Uint8Array(await file.arrayBuffer());
     const archive=window.fflate.unzipSync(bytes,{filter:entry=>{
@@ -2627,7 +2721,8 @@ License-Reference: /usr/share/common-licenses/GPL-3
           }
           const value=k=>cells[k].sort((a,b)=>rtl?b.x-a.x:a.x-b.x).map(i=>i.text).join(" ").trim();
           const n=value("n"),q=value("q"),a=value("a");
-          if(isNumber(n)&&(q||a)){row={q,a};pairs.push(row);}
+          const serial=S.serialValue(n);
+          if(serial!==null&&(q||a)){row={n:serial,q,a};pairs.push(row);}
           else if(row&&!n&&(q||a)){row.q=[row.q,q].filter(Boolean).join(" ");row.a=[row.a,a].filter(Boolean).join(" ");}
         }
         page.cleanup();
@@ -2679,10 +2774,6 @@ License-Reference: /usr/share/common-licenses/GPL-3
     }
     return loadedFonts.get(lang);
   }
-  function number(n,lang,pad=false) {
-    let s=String(n).padStart(pad?3:1,"0");
-    return lang==="en"?s:s.replace(/\d/g,c=>"۰۱۲۳۴۵۶۷۸۹"[Number(c)]);
-  }
   function brandDetails(site) {
     let url="sujageducation.github.io";
     try {
@@ -2711,11 +2802,20 @@ License-Reference: /usr/share/common-licenses/GPL-3
     const m=ctx.measureText(text);
     return Math.max(0,m.actualBoundingBoxLeft||0)+Math.max(m.width,m.actualBoundingBoxRight||0);
   }
+  function noteForPrint(text,lang) {
+    if(!sheets.textProfile(text,lang).hasArabic)return text;
+    // Keep a contact number in dialing order when the surrounding sentence is right-to-left.
+    return text.replace(/\+?\p{Nd}(?:[\p{Nd}() \u00a0\u202f–-]*\p{Nd})?/gu,match=>{
+      const digits=match.match(/\p{Nd}/gu).length;
+      if(digits<7||digits>15)return match;
+      return "\u2066"+match.replace(/[ \u00a0\u202f]+/gu,"\u00a0")+"\u2069";
+    });
+  }
   function wrap(ctx,text,width) {
     const lines=[];
     for(const paragraph of String(text).split(/\r?\n/)){
       let line="";
-      for(const word of paragraph.trim().split(/\s+/u).filter(Boolean)){
+      for(const word of paragraph.trim().split(/[^\S\u00a0\u202f]+/u).filter(Boolean)){
         const next=line?line+" "+word:word;
         if(inkWidth(ctx,next)<=width){line=next;continue;}
         if(line){lines.push(line);line="";}
@@ -2759,11 +2859,12 @@ License-Reference: /usr/share/common-licenses/GPL-3
     if(measured>maxWidth)ctx.font=makeFont(style.lang,size*maxWidth/measured,weight);
     ctx.textAlign=align;ctx.fillText(text,x,y);
   }
-  function plan(ctx,rows,meta,lang,topicBlock) {
+  function plan(ctx,rows,meta,lang,topicBlock,noteSpace) {
     const rtl=lang!=="en", w=W-2*margin, numW=Math.round(w*.072), qW=Math.round(w*.61), aW=w-numW-qW;
     const widths=[numW,qW,aW], starts=rtl?[W-margin-numW,margin+aW,margin]:[margin,margin+numW,margin+numW+qW];
     const head=rtl?["نمبر","سوال","جواب"]:["No.","Question","Answer"];
     const top=topicBlock?Math.max(312,topicBlock.height+265):230;
+    const availableBottom=H-bottom-noteSpace;
     let best;
     for(let size=rtl?34:30;size>=(rtl?29:25);size--) {
       function row(values,hint,weight) {
@@ -2774,27 +2875,29 @@ License-Reference: /usr/share/common-licenses/GPL-3
       const header=row(head,lang,700);
       const body=rows.map((r,i)=>{
         const pairLang=sheets.textProfile(r.q+" "+r.a,lang).arabicLang;
-        return row([number(meta.start+i,lang,true),r.q,r.a||"—"],pairLang,500);
+        return row([sheets.formatNumber(r.n??(meta.start+i)),r.q,r.a||"—"],pairLang,500);
       });
       const occupied=header.height+body.reduce((n,r)=>n+r.height,0);
       best={header,body,top,widths,starts,occupied,rtl};
-      if(top+occupied<=H-bottom-90)break;
+      if(top+occupied<=availableBottom-90)break;
     }
     // Keep the generous row spacing of the reference, including on a partial final sheet.
-    const target=(H-bottom-100-top)/26;
-    const natural=best.header.height+best.body.reduce((n,r)=>n+Math.max(target,r.height),0);
-    if(top+natural<=H-bottom-60)best.body.forEach(r=>r.height=Math.max(target,r.height));
+    const target=(availableBottom-100-top)/26;
+    const extra=best.body.reduce((n,r)=>n+Math.max(0,target-r.height),0);
+    const space=Math.max(0,availableBottom-91-top-best.occupied);
+    const share=extra?Math.min(1,space/extra):0;
+    best.body.forEach(r=>r.height+=Math.max(0,target-r.height)*share);
     best.end=top+best.header.height+best.body.reduce((n,r)=>n+r.height,0);
-    best.height=Math.max(H,Math.ceil(best.end+bottom+90));
-    if(best.height>16000)throw Error("This sheet has more text than the browser can fit in one PNG. Shorten the longest question or answer and try again.");
+    best.height=Math.max(H,Math.ceil(best.end+noteSpace+bottom+90));
+    if(best.height>16000)throw Error("This sheet has more text than the browser can fit in one PNG. Shorten the longest question, answer or footer line and try again.");
     return best;
   }
   async function render(canvas,rows,meta,settings) {
     const lang=sheets.detectLanguage(rows,meta.language), rtl=lang!=="en", dir=rtl?"rtl":"ltr";
-    const topic=meta.title.trim(), badge=meta.badge.trim();
+    const topic=meta.title.trim(), badge=meta.badge.trim(), footerLine=(meta.footerLine||"").trim();
     const brand=brandDetails(settings);
     const needed=new Set(["en",lang]);
-    for(const text of [topic,badge,brand.name,...rows.flatMap(r=>[r.q,r.a])]){
+    for(const text of [topic,badge,footerLine,brand.name,...rows.flatMap(r=>[r.q,r.a])]){
       const profile=sheets.textProfile(text,lang);
       if(profile.hasArabic)needed.add(profile.arabicLang);
     }
@@ -2802,15 +2905,18 @@ License-Reference: /usr/share/common-licenses/GPL-3
     const measure=document.createElement("canvas").getContext("2d");
     measure.canvas.lang=lang;
     const subject=topic?cell(measure,topic,rtl?43:40,W-2*margin,700,lang):null;
-    const layout=plan(measure,rows,meta,lang,subject);
+    const noteGap=14,notePadding=19;
+    const note=footerLine?cell(measure,noteForPrint(footerLine,lang),32,W-2*(margin+notePadding),400,lang):null;
+    const noteHeight=note?Math.ceil(note.height+26):0;
+    const layout=plan(measure,rows,meta,lang,subject,note?noteGap+noteHeight:0);
     canvas.width=W;canvas.height=layout.height;canvas.lang=lang;canvas.dir=dir;
     const c=canvas.getContext("2d",{alpha:false});
     c.fillStyle="#fff";c.fillRect(0,0,W,canvas.height);
     c.fillStyle="#171717";c.textBaseline="alphabetic";c.imageSmoothingEnabled=true;c.imageSmoothingQuality="high";
     const logoScale=Math.min(151/logo.naturalWidth,172/logo.naturalHeight);
     const lw=logo.naturalWidth*logoScale,lh=logo.naturalHeight*logoScale;
-    c.drawImage(logo,rtl?W-margin-18-lw:margin+18,42,lw,lh);
-    const boxW=340,boxH=91,boxX=rtl?margin-4:W-margin-boxW+4;
+    c.drawImage(logo,rtl&&!meta.book?W-margin-18-lw:margin+18,42,lw,lh);
+    const boxW=340,boxH=91,boxX=rtl&&!meta.book?margin-4:W-margin-boxW+4;
     fit(c,brand.name,W/2,128,770,66,700,"center",lang);
     fit(c,brand.displayPhone+" | "+brand.url,W/2,170,765,28,700,"center","en");
     if(badge){
@@ -2823,7 +2929,7 @@ License-Reference: /usr/share/common-licenses/GPL-3
     const waterTop=layout.top+layout.header.height, waterH=layout.end-waterTop;
     const watermarkScale=Math.min(485/logo.naturalWidth, 565/logo.naturalHeight, waterH*.74/logo.naturalHeight);
     const wmW=logo.naturalWidth*watermarkScale, wmH=logo.naturalHeight*watermarkScale;
-    c.save();c.globalAlpha=.085;
+    c.save();c.globalAlpha=meta.book?.045:.085;
     c.drawImage(logo,(W-wmW)/2,waterTop+(waterH-wmH)/2,wmW,wmH);
     c.restore();
     let top=layout.top;
@@ -2837,11 +2943,17 @@ License-Reference: /usr/share/common-licenses/GPL-3
     const xs=[margin,...layout.starts,W-margin];
     for(const x of new Set(xs)){c.moveTo(x,layout.top);c.lineTo(x,layout.end);}
     c.stroke();
+    if(note){
+      const y=layout.end+noteGap, width=W-2*margin;
+      c.strokeRect(margin,y,width,noteHeight);
+      paintCell(c,note,margin,y,width,noteHeight,note.dir==="rtl"?"right":"left",notePadding);
+    }
     const fy=canvas.height-91;
-    fit(c,brand.phone+" | "+brand.url,rtl?margin:W-margin,fy,680,25,400,rtl?"left":"right","en");
+    fit(c,brand.phone+" | "+brand.url,rtl&&!meta.book?margin:W-margin,fy,680,25,400,rtl&&!meta.book?"left":"right","en");
     const pageWord={en:"Page",sd:"صفحو",ur:"صفحہ"}[lang];
-    const pageLabel=pageWord+" "+number(meta.index+1,lang)+" / "+number(meta.pages,lang);
-    fit(c,pageLabel,rtl?margin:W-margin,fy+33,310,rtl?27:24,400,rtl?"left":"right",lang);
+    const pageLabel=pageWord+" "+(meta.index+1)+" / "+meta.pages;
+    if(meta.book)fit(c,String(meta.index+1),W/2,fy,220,25,400,"center","en");
+    else fit(c,pageLabel,rtl?margin:W-margin,fy+33,310,rtl?27:24,400,rtl?"left":"right",lang);
     return lang;
   }
   function png(canvas) {
@@ -2852,6 +2964,53 @@ License-Reference: /usr/share/common-licenses/GPL-3
 
 </script>
 <script>
+/* Project the printed sheet onto a gently curved, unevenly lit book page. */
+(function () {
+  "use strict";
+  function photograph(canvas,index) {
+    const w=canvas.width,h=canvas.height;
+    const ctx=canvas.getContext("2d");
+    const source=ctx.getImageData(0,0,w,h).data;
+    const right=canvas.lang!=="en",side=right?-1:1;
+    const slant=side*(.011+.002*Math.sin(index+1));
+    const scale=new Float64Array(w),offset=new Float64Array(w),shade=new Float64Array(w);
+    for(let x=0;x<w;x++){
+      const u=x/w,d=right?1-u:u,curve=Math.exp(-d*9);
+      scale[x]=1/(.983+.012*u-.014*curve);
+      offset[x]=h*(.009+slant*(.5-u)+.013*curve);
+      shade[x]=29*Math.exp(-d*33)+8*Math.exp(-Math.pow((d-.031)/.022,2));
+    }
+    let seed=(index+1)*27183;
+    for(let top=0;top<h;top+=96){
+      const pixels=ctx.createImageData(w,Math.min(96,h-top)),a=pixels.data;
+      for(let y=0;y<pixels.height;y++){
+        const v=(y+top)/h,edge=3.5*Math.pow(2*v-1,2);
+        for(let x=0;x<w;x++){
+          const i=4*(y*w+x);
+          seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+          const noise=((seed>>>24)/255-.5)*4.8;
+          const light=shade[x]+edge+noise;
+          const sy=(top+y-offset[x])*scale[x];
+          if(sy<0||sy>=h-1){
+            a[i]=232+noise;a[i+1]=226+noise;a[i+2]=213+noise;a[i+3]=255;continue;
+          }
+          const row=Math.floor(sy),j=4*(row*w+x),k=j+4*w,f=sy-row;
+          const ink=(1-f)*(.299*source[j]+.587*source[j+1]+.114*source[j+2])
+            +f*(.299*source[k]+.587*source[k+1]+.114*source[k+2]);
+          a[i+3]=255;
+          const paper=ink/255;
+          a[i]=ink-paper*(light+1);
+          a[i+1]=ink-paper*(light+2.5);
+          a[i+2]=ink-paper*(light+5.5);
+        }
+      }
+      ctx.putImageData(pixels,0,top);
+    }
+
+  }
+  window.SujagSheets.photograph=photograph;
+})();
+
 /* Admin-only Facebook question sheets. Everything is rendered on this device. */
 (function () {
   "use strict";
@@ -2862,9 +3021,10 @@ License-Reference: /usr/share/common-licenses/GPL-3
     setTimeout(()=>URL.revokeObjectURL(url),60000);
   }
   function safeName(text) {return text.normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu,"-").replace(/^-+|-+$/g,"").slice(0,75)||"Sujag-questions";}
-  function pad(n){return String(n).padStart(3,"0");}
   const option=(value,label)=>h("option",{value},label);
-  A.ROUTES["facebook-sheets"]=function() {
+  A.ROUTES["facebook-sheets"]=()=>openSheets(false);
+  A.ROUTES["book-photos"]=()=>openSheets(true);
+  function openSheets(book) {
     if(!A.who?.())return;
     const tests=A.D.tests||[], bank=S.answerBank(tests);
     let rows=[], page=0, format="", delayed, sourceVersion=0, drawVersion=0, busy=false, ready=false;
@@ -2872,6 +3032,7 @@ License-Reference: /usr/share/common-licenses/GPL-3
     const input=h("textarea",{c:"fb-source",rows:8,dir:"auto",spellcheck:"false",placeholder:"1. What is the capital of Pakistan?\nAnswer: Islamabad\n\n2. سنڌ جي گاديءَ جو هنڌ ڪهڙو آهي؟ | ڪراچي"});
     const title=h("input",{type:"text",dir:"auto",maxlength:180});
     const badge=h("input",{type:"text",value:"General Tests",dir:"auto",maxlength:100});
+    const footerLine=h("textarea",{rows:2,dir:"auto"});
     const language=h("select",{},option("auto","Detect automatically"),option("en","English"),option("sd","Sindhi · سنڌي"),option("ur","Urdu · اردو"));
     const testSelect=h("select",{},option("","Choose a test"),tests.map(t=>option(t.id,t.title||t.id)));
     const useTest=A.btn("Use test",chooseTest,"sm");
@@ -2893,9 +3054,10 @@ License-Reference: /usr/share/common-licenses/GPL-3
           A.fld("Upload a question file",file,"TXT, Word, CSV, TSV, Excel or a selectable-text PDF."),
           h("div",{c:"row"},A.fld("Saved mock test or past paper",testSelect),useTest),missing),
         h("div",{c:"card"},h("h2",{},"Sheet settings"),A.fld("Title (optional)",title),
-          h("div",{c:"fb-controls"},A.fld("Language and direction",language),A.fld("Header label",badge,"Leave empty to hide the box.")))),
+          h("div",{c:"fb-controls"},A.fld("Language and direction",language),A.fld("Header label",badge,"Leave empty to hide the box.")),
+          A.fld("Line below the table (optional)",footerLine,"Appears in a box on every sheet."))),
       h("div",{c:"card"},h("h2",{},"Preview"),summary,status,empty,pager,preview,downloads));
-    A.setView([A.head("Facebook question sheets","Create a watermarked PNG for every 25 questions."),root]);
+    A.setView([A.head(book?"Book photo sheets":"Facebook question sheets",book?"Create a photographed book page for every 25 questions.":"Create a watermarked PNG for every 25 questions."),root]);
 
     function pages(){return Math.ceil(rows.length/perSheet);}
     function note(text,error=false){status.textContent=text;status.classList.toggle("fb-error",error);}
@@ -2908,20 +3070,21 @@ License-Reference: /usr/share/common-licenses/GPL-3
       pngButton.disabled=allButton.disabled=busy||!ready||!any||!!missingCount;
       downloads.hidden=!any;allButton.hidden=pages()<=1;pager.hidden=pages()<=1;
       empty.hidden=any;preview.hidden=!any||!ready;
-      for (const control of [input,file,testSelect,title,badge,language])control.disabled=busy;
+      for (const control of [input,file,testSelect,title,badge,footerLine,language])control.disabled=busy;
       for (const el of missingFields.querySelectorAll("input"))el.disabled=busy;
     }
     let sheetLang="en";
-    const fileName=(index)=>safeName(title.value.trim())+"-"+pad(index*perSheet+1)+"-"+pad(Math.min((index+1)*perSheet,rows.length))+".png";
-    function drawTo(canvas,index){
+    const fileName=(index)=>safeName(title.value.trim())+(book?"-book-photo":"")+"-"+S.formatNumber(index*perSheet+1)+"-"+S.formatNumber(Math.min((index+1)*perSheet,rows.length))+".png";
+    async function drawTo(canvas,index){
       const start=index*perSheet;
-      return S.render(canvas,rows.slice(start,start+perSheet),{language:sheetLang,title:title.value,badge:badge.value,index,
+      await S.render(canvas,rows.slice(start,start+perSheet),{book,language:sheetLang,title:title.value,badge:badge.value,footerLine:footerLine.value,index,
         pages:pages(),start:start+1},A.D.site);
+      if(book)S.photograph(canvas,index);
     }
     async function redraw() {
       const token=++drawVersion;
       sheetLang=S.detectLanguage(rows,language.value);
-      for(const el of [input,title,badge]){
+      for(const el of [input,title,badge,footerLine]){
         const profile=S.textProfile(el.value,sheetLang);
         el.lang=profile.hasArabic?profile.arabicLang:"en";
       }
@@ -2951,7 +3114,7 @@ License-Reference: /usr/share/common-licenses/GPL-3
           missingCount=rows.filter(r=>!r.a).length;pendingMessage();
           redraw();
         };
-        const field=A.fld((i+1)+". "+rows[i].q,box);
+        const field=A.fld(S.formatNumber(rows[i].n)+". "+rows[i].q,box);
         field.firstElementChild.lang=entryLang;
         field.firstElementChild.dir="auto";
         missingFields.append(field);
@@ -2961,7 +3124,10 @@ License-Reference: /usr/share/common-licenses/GPL-3
       try {
         rows=S.parseInput(input.value,format);
         originalMissing=[];
+        let nextNumber=1;
         rows.forEach((r,i)=>{
+          r.n=r.n??nextNumber;
+          nextNumber=r.n+1;
           if(!r.a)r.a=bank.get(S.key(r.q))||"";
           if(!r.a){
             originalMissing.push(i);
@@ -2991,7 +3157,7 @@ License-Reference: /usr/share/common-licenses/GPL-3
     }
     input.addEventListener("input",()=>{file.value="";format="";testSelect.value="";queueParse();});
     testSelect.addEventListener("change",flow);
-    [title,badge].forEach(el=>el.addEventListener("input",redraw));
+    [title,badge,footerLine].forEach(el=>el.addEventListener("input",redraw));
     language.addEventListener("change",redraw);
     file.addEventListener("change",async()=>{
       const source=file.files[0];if(!source)return;
@@ -3025,14 +3191,14 @@ License-Reference: /usr/share/common-licenses/GPL-3
           }
           if(!active())return;
           const bytes=window.fflate.zipSync(archive,{level:0});
-          saveFile(new Blob([bytes],{type:"application/zip"}),safeName(title.value.trim())+"-PNGs.zip");
+          saveFile(new Blob([bytes],{type:"application/zip"}),safeName(title.value.trim())+(book?"-book-photo":"")+"-PNGs.zip");
           note(total+" PNGs ready to save in one ZIP.");
         }
       }catch(error){note(error.message||"The images could not be saved. Try downloading one sheet at a time.",true);}
       finally{busy=false;flow();}
     }
     flow();
-  };
+  }
 })();
 
 </script>
